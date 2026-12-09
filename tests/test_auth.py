@@ -517,31 +517,31 @@ def test_root_always_shows_login_page(auth_client):
     assert 'name="username"' in res_logged.get_data(as_text=True)
 
 
-def test_clip_model_inference_and_info(tmp_path):
-    """Pengujian pemuatan model CLIP ViT-B/32 + Logistic Regression dan inferensi gambar."""
+def test_mobilenetv2_model_inference_and_info(tmp_path):
+    """Pengujian pemuatan model CNN MobileNetV2 (3 kelas) dan inferensi gambar."""
+    pytest.importorskip("tensorflow")
     from tangguh.ml import predict
     assert predict.model_available() is True
 
     info = predict.get_model_info()
     assert info["status"] == "ready"
-    assert info["class_count"] == 2
-    assert "ringan" in info["classes"]
-    assert "sedang_berat" in info["classes"]
+    assert info["name"] == "MobileNetV2 (CNN, fine-tuned)"
+    assert info["class_count"] == 3
+    assert info["classes"] == ["ringan", "sedang", "berat"]
 
     # Buat file gambar uji
     test_img = tmp_path / "test_building.jpg"
-    Image.new("RGB", (224, 224), color="gray").save(test_img, "JPEG")
+    Image.new("RGB", (256, 160), color="gray").save(test_img, "JPEG")
 
     res = predict.predict_image(test_img)
     assert res["status"] in ("ok", "tidak_yakin")
-    assert res["label"] in ("ringan", "sedang_berat")
+    assert res["label"] in ("ringan", "sedang", "berat")
     assert isinstance(res["confidence"], float)
     assert 0.0 <= res["confidence"] <= 1.0
-    assert "ringan" in res["probs"]
-    assert "sedang_berat" in res["probs"]
+    assert set(res["probs"].keys()) == {"ringan", "sedang", "berat"}
 
 
-def test_clip_invalid_image_handling(tmp_path):
+def test_model_invalid_image_handling(tmp_path):
     """Pengujian penanganan file foto rusak atau tidak valid agar tidak menghasilkan prediksi palsu."""
     from tangguh.ml import predict
 

@@ -16,3 +16,5 @@ models/*
 !models/.gitkeep
 !models/clip_lr.joblib
 !models/metrics.json
+!models/damage_mobilenetv2.keras
+!models/classes.json
