@@ -50,7 +50,7 @@ LABEL_MAP = {"RR": "ringan", "RS": "sedang", "RB": "berat"}
 IMG_SIZE = 224
 CLIP_MODEL_PATH = MODEL_DIR / "clip_lr.joblib"
 CLIP_METRICS_PATH = MODEL_DIR / "metrics.json"
-MODEL_PATH = CLIP_MODEL_PATH
+MODEL_PATH = MODEL_DIR / "damage_mobilenetv2.keras"
 CLASSES_PATH = MODEL_DIR / "classes.json"
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")

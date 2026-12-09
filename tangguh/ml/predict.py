@@ -1,14 +1,11 @@
-"""Prediksi tingkat kerusakan dari satu foto menggunakan model CLIP + Logistic Regression.
+"""Prediksi tingkat kerusakan bangunan dari satu foto menggunakan CNN MobileNetV2 (3 kelas).
 
-Hasil = REKOMENDASI AWAL (2 kelas: 'ringan' vs 'sedang_berat'), bukan keputusan resmi.
-Keputusan akhir spesifik (Ringan, Sedang, Berat, atau Hanyut/Hilang) diverifikasi oleh Petugas/Admin.
+Hasil = REKOMENDASI AWAL (Rusak Ringan / Rusak Sedang / Rusak Berat), bukan keputusan resmi.
+Keputusan akhir (termasuk kategori Hanyut / Hilang) selalu ditetapkan oleh verifikator manusia.
 """
 from __future__ import annotations
 
 import json
-import os
-os.environ.setdefault("HF_HUB_OFFLINE", "1")
-os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 import warnings
 from functools import lru_cache
 from pathlib import Path
@@ -20,43 +17,59 @@ from .. import config
 
 warnings.filterwarnings("ignore")
 
-CONFIDENCE_MIN = 0.60  # ambang batas keyakinan (sesuai konfigurasi training)
+CONFIDENCE_MIN = 0.60
+INPUT_WIDTH = 256
+INPUT_HEIGHT = 160
+
+# Pemetaan label classes.json -> kunci internal aplikasi (dipakai SEVERITY_RANK & config.KATEGORI)
+LABEL_TO_INTERNAL = {
+    "rusak ringan": "ringan",
+    "ringan": "ringan",
+    "rusak sedang": "sedang",
+    "sedang": "sedang",
+    "rusak berat": "berat",
+    "berat": "berat",
+}
+
+DEFAULT_CLASSES = ["Rusak Ringan", "Rusak Sedang", "Rusak Berat"]
+
+
+def _to_internal_label(raw_label: str) -> str:
+    return LABEL_TO_INTERNAL.get(str(raw_label).strip().lower(), str(raw_label).strip().lower())
+
+
+def _load_classes() -> list[str]:
+    classes_path = config.CLASSES_PATH
+    if classes_path.exists():
+        try:
+            raw = json.loads(classes_path.read_text(encoding="utf-8"))
+            if isinstance(raw, list) and raw:
+                return [_to_internal_label(c) for c in raw]
+        except Exception:
+            pass
+    return [_to_internal_label(c) for c in DEFAULT_CLASSES]
 
 
 @lru_cache(maxsize=1)
 def _load():
-    """Memuat model clip_lr.joblib dan arsitektur CLIP ViT-B/32 sekali saat startup."""
-    model_path = getattr(config, "CLIP_MODEL_PATH", config.MODEL_DIR / "clip_lr.joblib")
+    """Memuat model MobileNetV2 (.keras) sekali saat startup.
+
+    Mengembalikan None bila berjalan di Vercel, file model tidak ada, atau TensorFlow tidak terpasang.
+    """
+    if getattr(config, "IS_VERCEL", False):
+        return None
+
+    model_path = config.MODEL_PATH
     if not model_path.exists():
-        alt_path = config.ROOT / "extracted_model" / "clip_lr.joblib"
-        if alt_path.exists():
-            model_path = alt_path
-        else:
-            return None
+        return None
 
     try:
-        import joblib
-        import torch
-        from transformers import CLIPModel, CLIPProcessor
+        import tensorflow as tf
 
-        bundle = joblib.load(model_path)
-        clf = bundle["pipeline"]
-        classes = list(bundle["classes"])
-        clip_name = bundle.get("clip_name", "openai/clip-vit-base-patch32")
-        conf_min = float(bundle.get("confidence_min", CONFIDENCE_MIN))
-
-        os.environ.setdefault("HF_HUB_OFFLINE", "1")
-        os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
-        dev = "cuda" if torch.cuda.is_available() else "cpu"
-        try:
-            proc = CLIPProcessor.from_pretrained(clip_name, local_files_only=True)
-            clip = CLIPModel.from_pretrained(clip_name, local_files_only=True).to(dev).eval()
-        except Exception:
-            proc = CLIPProcessor.from_pretrained(clip_name)
-            clip = CLIPModel.from_pretrained(clip_name).to(dev).eval()
-
-        return clf, classes, clip, proc, dev, conf_min
-    except Exception as e:
+        model = tf.keras.models.load_model(str(model_path), compile=False)
+        classes = _load_classes()
+        return model, classes, CONFIDENCE_MIN
+    except Exception:
         return None
 
 
@@ -67,24 +80,16 @@ def model_available() -> bool:
 def get_model_info() -> dict:
     loaded = _load()
     if loaded is None:
-        return {"status": "unavailable", "classes": [], "count": 0}
-    clf, classes, clip, proc, dev, conf_min = loaded
-    metrics_path = getattr(config, "CLIP_METRICS_PATH", config.MODEL_DIR / "metrics.json")
-    metrics = {}
-    if metrics_path.exists():
-        try:
-            metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+        return {"status": "unavailable", "classes": [], "class_count": 0}
+    _model, classes, conf_min = loaded
     return {
         "status": "ready",
-        "name": "CLIP ViT-B/32 + Logistic Regression",
-        "architecture": "OpenAI CLIP ViT-B/32 (Vision Transformer) + Scikit-Learn Pipeline (StandardScaler + LogisticRegression)",
+        "name": "MobileNetV2 (CNN, fine-tuned)",
+        "architecture": "MobileNetV2 (CNN, fine-tuned) - input 160x256 RGB (0-255 float32)",
         "classes": classes,
         "class_count": len(classes),
         "confidence_min": conf_min,
-        "device": dev,
-        "metrics": metrics,
+        "input_size": [INPUT_HEIGHT, INPUT_WIDTH, 3],
     }
 
 
@@ -99,11 +104,11 @@ def predict_image(path) -> dict:
             "note": "File foto tidak ditemukan.",
         }
 
-    # Validasi integritas gambar
+    # Validasi integritas gambar & resize (PIL memakai urutan lebar, tinggi = 256, 160)
     try:
         img = Image.open(path)
         img.verify()
-        img = Image.open(path).convert("RGB")
+        img = Image.open(path).convert("RGB").resize((INPUT_WIDTH, INPUT_HEIGHT))
     except Exception:
         return {
             "status": "error",
@@ -122,25 +127,25 @@ def predict_image(path) -> dict:
             "confidence": None,
             "probs": {},
             "classes": [],
-            "note": "Model AI belum terpasang. Klasifikasi dilakukan manual oleh petugas.",
+            "note": "Model AI belum terpasang atau tidak tersedia. Klasifikasi dilakukan manual oleh petugas.",
         }
 
-    clf, classes, clip, proc, dev, conf_min = loaded
+    model, classes, conf_min = loaded
     try:
-        import torch
+        # Nilai piksel mentah 0-255 (float32), tanpa dibagi 255 dan tanpa preprocess_input
+        arr = np.asarray(img, dtype=np.float32)
+        batch = np.expand_dims(arr, axis=0)  # (1, 160, 256, 3)
 
-        with torch.no_grad():
-            px = proc(images=[img], return_tensors="pt")["pixel_values"].to(dev)
-            pool = clip.vision_model(pixel_values=px).pooler_output.cpu().numpy()
-
-        probs = clf.predict_proba(pool)[0]
-        i = int(np.argmax(probs))
-        conf = float(probs[i])
-        label = classes[i]
+        preds = model.predict(batch, verbose=0)
+        probs = np.asarray(preds[0], dtype=np.float64)
+        idx = int(np.argmax(probs))
+        conf = float(probs[idx])
+        label = classes[idx]
 
         status = "ok" if conf >= conf_min else "tidak_yakin"
         note = (
-            "Rekomendasi AI (2 kelas: Ringan vs Sedang/Berat). Verifikator menetapkan keputusan akhir."
+            "Rekomendasi AI MobileNetV2 (3 kelas: Rusak Ringan, Rusak Sedang, Rusak Berat). "
+            "Verifikator menetapkan keputusan akhir."
             if status == "ok"
             else f"Keyakinan model rendah ({round(conf * 100)}% < {round(conf_min * 100)}%). Perlu pemeriksaan khusus oleh petugas."
         )
